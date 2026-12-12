@@ -1,0 +1,23 @@
+# Al subir una etiqueta vX.Y.Z: pasa los tests, compila y publica el .ndp en Releases.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version: "1.27.2"
+      - uses: acifani/setup-tinygo@v3.0.1
+        with:
+          tinygo-version: "0.45.0"
+      - run: go test ./...
+      - run: make package
+      - uses: softprops/action-gh-release@v3.0.5
+        with:
+          files: nfo-metadata.ndp

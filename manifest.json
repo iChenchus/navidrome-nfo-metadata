@@ -1,0 +1,74 @@
+{
+  "name": "NFO Metadata (artist.nfo + album.nfo)",
+  "author": "Xergi (iChenchus)",
+  "version": "1.1.0",
+  "description": "Biografías, ficha del grupo (formación, integrantes) y notas de los discos sacadas de los artist.nfo y album.nfo de estilo Kodi que haya en la biblioteca",
+  "website": "https://github.com/iChenchus/navidrome-nfo-metadata",
+  "permissions": {
+    "library": {
+      "reason": "Leer los artist.nfo y album.nfo de las carpetas de la biblioteca (solo lectura)",
+      "filesystem": true
+    }
+  },
+  "config": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "facts": {
+          "type": "boolean",
+          "title": "Ficha delante de la biografía",
+          "description": "Antepone formación, disolución, años en activo e integrantes (etiquetas <formed>, <disbanded>, <yearsactive> y <member> del artist.nfo)",
+          "default": true
+        },
+        "maxDepth": {
+          "type": "integer",
+          "title": "Profundidad de búsqueda de album.nfo",
+          "description": "Niveles de subcarpetas que se miran dentro de la carpeta del artista. Con 3 se cubre Artista/Albumes/Disco/ y Artista/Disco/CD1/",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 6
+        },
+        "subpaths": {
+          "type": "array",
+          "title": "Subruta de las carpetas de artista",
+          "description": "Solo si los artistas no cuelgan directamente de la raíz de la biblioteca (por ejemplo \"Musica/Artistas\")",
+          "items": {
+            "type": "object",
+            "properties": {
+              "libraryId": {
+                "type": "integer",
+                "title": "ID de la biblioteca"
+              },
+              "subpath": {
+                "type": "string",
+                "title": "Subruta, sin barras al principio ni al final",
+                "default": ""
+              }
+            },
+            "required": ["libraryId", "subpath"]
+          }
+        }
+      }
+    },
+    "uiSchema": {
+      "type": "VerticalLayout",
+      "elements": [
+        { "type": "Control", "scope": "#/properties/facts" },
+        { "type": "Control", "scope": "#/properties/maxDepth" },
+        {
+          "type": "Control",
+          "scope": "#/properties/subpaths",
+          "options": {
+            "detail": {
+              "type": "HorizontalLayout",
+              "elements": [
+                { "type": "Control", "scope": "#/properties/libraryId" },
+                { "type": "Control", "scope": "#/properties/subpath" }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  }
+}
