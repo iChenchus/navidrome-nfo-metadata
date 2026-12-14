@@ -94,9 +94,15 @@ func configSubpaths() map[int32]string {
 		return out
 	}
 	for _, e := range entries {
-		if e.LibraryID > 0 {
-			out[int32(e.LibraryID)] = strings.Trim(e.Subpath, "/")
+		if e.LibraryID <= 0 {
+			continue
 		}
+		sub := strings.Trim(strings.TrimSpace(e.Subpath), "/")
+		if sub == ".." || strings.HasPrefix(sub, "../") || strings.Contains(sub, "/../") || strings.HasSuffix(sub, "/..") {
+			logf(lvlWarn, "subruta %q de la biblioteca %d no válida (no puede subir con ..), la ignoro", e.Subpath, e.LibraryID)
+			continue
+		}
+		out[int32(e.LibraryID)] = sub
 	}
 	return out
 }
@@ -125,31 +131,28 @@ func roots() ([]root, error) {
 
 // ---------- Artistas ----------
 
-func loadArtist(name string) (*artistNFO, string, error) {
+// loadArtist devuelve el primer artist.nfo válido del artista, mirando
+// en todas las bibliotecas. Si Navidrome conoce el MBID del artista y el
+// nfo trae otro distinto, ese nfo es de un homónimo: se descarta y se
+// sigue buscando.
+func loadArtist(name, mbid string) (*artistNFO, string, error) {
 	rs, err := roots()
 	if err != nil {
 		return nil, "", err
 	}
-	dir, ok := findArtistDir(rs, name)
-	if !ok {
+	dirs := findArtistDirs(rs, name)
+	if len(dirs) == 0 {
 		logf(lvlDebug, "sin carpeta para el artista %q", name)
 		return nil, "", nil
 	}
-	p, ok := findFile(dir, "artist.nfo")
-	if !ok {
-		logf(lvlDebug, "la carpeta %s no tiene artist.nfo", dir)
-		return nil, "", nil
+	if a, p := pickArtistNFO(dirs, mbid); a != nil {
+		return a, p, nil
 	}
-	a, err := readArtistNFO(p)
-	if err != nil {
-		logf(lvlWarn, "artist.nfo ilegible: %v", err)
-		return nil, "", nil
-	}
-	return a, p, nil
+	return nil, "", nil
 }
 
 func (p *plugin) GetArtistBiography(in metadata.ArtistRequest) (*metadata.ArtistBiographyResponse, error) {
-	a, path, err := loadArtist(in.Name)
+	a, path, err := loadArtist(in.Name, in.MBID)
 	if a == nil || err != nil {
 		return nil, err
 	}
@@ -162,7 +165,7 @@ func (p *plugin) GetArtistBiography(in metadata.ArtistRequest) (*metadata.Artist
 }
 
 func (p *plugin) GetArtistMBID(in metadata.ArtistMBIDRequest) (*metadata.ArtistMBIDResponse, error) {
-	a, _, err := loadArtist(in.Name)
+	a, _, err := loadArtist(in.Name, "")
 	if a == nil || err != nil {
 		return nil, err
 	}
@@ -174,7 +177,7 @@ func (p *plugin) GetArtistMBID(in metadata.ArtistMBIDRequest) (*metadata.ArtistM
 }
 
 func (p *plugin) GetArtistURL(in metadata.ArtistRequest) (*metadata.ArtistURLResponse, error) {
-	a, _, err := loadArtist(in.Name)
+	a, _, err := loadArtist(in.Name, in.MBID)
 	if a == nil || err != nil {
 		return nil, err
 	}
@@ -186,7 +189,7 @@ func (p *plugin) GetArtistURL(in metadata.ArtistRequest) (*metadata.ArtistURLRes
 }
 
 func (p *plugin) GetArtistImages(in metadata.ArtistRequest) (*metadata.ArtistImagesResponse, error) {
-	a, _, err := loadArtist(in.Name)
+	a, _, err := loadArtist(in.Name, in.MBID)
 	if a == nil || err != nil {
 		return nil, err
 	}
@@ -203,7 +206,10 @@ func (p *plugin) GetArtistImages(in metadata.ArtistRequest) (*metadata.ArtistIma
 
 // ---------- Discos ----------
 
-func loadAlbum(in metadata.AlbumRequest) (*albumCandidate, error) {
+// loadAlbum busca el album.nfo del disco en la carpeta del artista de
+// todas las bibliotecas. useful filtra los candidatos que sirven para lo
+// que se ha pedido (texto para GetAlbumInfo, imagen para GetAlbumImages).
+func loadAlbum(in metadata.AlbumRequest, useful func(*albumNFO) bool) (*albumCandidate, error) {
 	if strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.Artist) == "" {
 		return nil, nil
 	}
@@ -211,30 +217,38 @@ func loadAlbum(in metadata.AlbumRequest) (*albumCandidate, error) {
 	if err != nil {
 		return nil, err
 	}
-	dir, ok := findArtistDir(rs, in.Artist)
-	if !ok {
+	dirs := findArtistDirs(rs, in.Artist)
+	if len(dirs) == 0 {
 		logf(lvlDebug, "sin carpeta para el artista %q del disco %q", in.Artist, in.Name)
 		return nil, nil
 	}
-	c := matchAlbum(collectAlbumNFOs(dir, configMaxDepth()), in.Name, in.MBID)
+	var cands []albumCandidate
+	depth := configMaxDepth()
+	for _, d := range dirs {
+		cands = append(cands, collectAlbumNFOs(d, depth)...)
+	}
+	c := matchAlbum(cands, in.Name, in.MBID, useful)
 	if c == nil {
-		logf(lvlDebug, "ningún album.nfo de %s casa con %q", dir, in.Name)
+		logf(lvlDebug, "ningún album.nfo útil de %v casa con %q", dirs, in.Name)
 	}
 	return c, nil
 }
 
+func hasDescription(a *albumNFO) bool { return albumDescription(a) != "" }
+
+func hasAlbumImage(a *albumNFO) bool { return len(albumImageURLs(a)) > 0 }
+
+func albumImageURLs(a *albumNFO) []string { return imageURLs(a.Thumbs, "", "thumb", "front") }
+
 func (p *plugin) GetAlbumInfo(in metadata.AlbumRequest) (*metadata.AlbumInfoResponse, error) {
-	c, err := loadAlbum(in)
+	// Solo valen los nfo con texto: sin él no respondemos, y así Navidrome
+	// pasa al siguiente agente en vez de quedarse una semana con una ficha
+	// vacía.
+	c, err := loadAlbum(in, hasDescription)
 	if c == nil || err != nil {
 		return nil, err
 	}
 	desc := albumDescription(c.NFO)
-	if desc == "" {
-		// Sin texto no respondemos: así Navidrome pasa al siguiente agente
-		// en vez de quedarse con una ficha vacía durante una semana.
-		logf(lvlDebug, "%s no trae <review> ni <outline>", c.Path)
-		return nil, nil
-	}
 	resp := &metadata.AlbumInfoResponse{
 		Name:        strings.TrimSpace(c.NFO.Title),
 		MBID:        cleanMBID(c.NFO.MBID),
@@ -253,14 +267,11 @@ func (p *plugin) GetAlbumInfo(in metadata.AlbumRequest) (*metadata.AlbumInfoResp
 }
 
 func (p *plugin) GetAlbumImages(in metadata.AlbumRequest) (*metadata.AlbumImagesResponse, error) {
-	c, err := loadAlbum(in)
+	c, err := loadAlbum(in, hasAlbumImage)
 	if c == nil || err != nil {
 		return nil, err
 	}
-	urls := imageURLs(c.NFO.Thumbs, "", "thumb", "front")
-	if len(urls) == 0 {
-		return nil, nil
-	}
+	urls := albumImageURLs(c.NFO)
 	resp := &metadata.AlbumImagesResponse{}
 	for _, u := range urls {
 		resp.Images = append(resp.Images, metadata.ImageInfo{URL: u})

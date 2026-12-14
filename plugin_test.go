@@ -70,14 +70,14 @@ func TestFindArtistDir(t *testing.T) {
 		"Habeas Corpus": "Habeas Corpus",
 	}
 	for in, want := range cases {
-		got, ok := findArtistDir(rs, in)
-		if !ok || filepath.Base(got) != want {
-			t.Errorf("%q: got %q ok=%v, want %q", in, got, ok, want)
+		got := findArtistDirs(rs, in)
+		if len(got) != 1 || filepath.Base(got[0]) != want {
+			t.Errorf("%q: got %v, want %q", in, got, want)
 		}
 	}
 	for _, in := range []string{"", "Megadeth", "..", "../etc", "Pantera/Albumes"} {
-		if got, ok := findArtistDir(rs, in); ok {
-			t.Errorf("%q no debería encontrarse, dio %q", in, got)
+		if got := findArtistDirs(rs, in); len(got) != 0 {
+			t.Errorf("%q no debería encontrarse, dio %v", in, got)
 		}
 	}
 }
@@ -86,8 +86,8 @@ func TestAmbiguousKeyIsRejected(t *testing.T) {
 	lib := t.TempDir()
 	os.MkdirAll(filepath.Join(lib, "AC_DC"), 0o755)
 	os.MkdirAll(filepath.Join(lib, "AC-DC"), 0o755)
-	if got, ok := findArtistDir([]root{{Dir: lib}}, "AC/DC"); ok {
-		t.Errorf("dos carpetas con la misma clave: no debería elegir, eligió %q", got)
+	if got := findArtistDirs([]root{{Dir: lib}}, "AC/DC"); len(got) != 0 {
+		t.Errorf("dos carpetas con la misma clave: no debería elegir, eligió %v", got)
 	}
 }
 
@@ -167,12 +167,12 @@ func TestMatchAlbum(t *testing.T) {
 		{"Reinventing Hell", "", "2003 - Reinventing Hell"},
 	}
 	for _, c := range cases {
-		got := matchAlbum(cands, c.name, c.mbid)
+		got := matchAlbum(cands, c.name, c.mbid, nil)
 		if got == nil || filepath.Base(got.Dir) != c.wantDir {
 			t.Errorf("%q: got %+v, want %q", c.name, got, c.wantDir)
 		}
 	}
-	if got := matchAlbum(cands, "Vulgar Display of Power", ""); got != nil {
+	if got := matchAlbum(cands, "Vulgar Display of Power", "", nil); got != nil {
 		t.Errorf("disco inexistente casó con %s", got.Path)
 	}
 	// Con profundidad 1 no llega a Albumes/<disco>/album.nfo.
@@ -184,16 +184,16 @@ func TestMatchAlbum(t *testing.T) {
 func TestAlbumDescription(t *testing.T) {
 	lib := library(t)
 	cands := collectAlbumNFOs(filepath.Join(lib, "Pantera"), 3)
-	live := matchAlbum(cands, "Official Live: 101 Proof", "")
+	live := matchAlbum(cands, "Official Live: 101 Proof", "", nil)
 	if d := albumDescription(live.NFO); d != "Directo <b>bestia</b>." {
 		t.Errorf("HTML debe pasar tal cual: %q", d)
 	}
-	rh := matchAlbum(cands, "Reinventing Hell", "")
+	rh := matchAlbum(cands, "Reinventing Hell", "", nil)
 	if d := albumDescription(rh.NFO); d != "" {
 		t.Errorf("sin review debe quedar vacío: %q", d)
 	}
 	hc := collectAlbumNFOs(filepath.Join(lib, "Habeas Corpus"), 3)
-	if d := albumDescription(matchAlbum(hc, "Armamente", "").NFO); d != "Texto corto." {
+	if d := albumDescription(matchAlbum(hc, "Armamente", "", nil).NFO); d != "Texto corto." {
 		t.Errorf("outline como reserva: %q", d)
 	}
 }
@@ -217,6 +217,129 @@ func TestNoQuoteEntities(t *testing.T) {
 	got := toHTML(`Su disco "Carmina Barbarica" y Odin's Raven & co.`)
 	if strings.Contains(got, "&#") || strings.Contains(got, "&amp;") || strings.Contains(got, "&quot;") {
 		t.Errorf("no debe meter entidades en comillas, apóstrofos ni &: %q", got)
+	}
+}
+
+// Auditoría 2.2: si la primera biblioteca tiene la carpeta del artista sin
+// nfo, hay que seguir buscando en la segunda.
+func TestSeveralLibraries(t *testing.T) {
+	lib1, lib2 := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(lib1, "Pantera", "1990 - Cowboys from Hell"), 0o755)
+	write(t, filepath.Join(lib2, "Pantera", "artist.nfo"), `<artist><biography>De la segunda.</biography></artist>`)
+	write(t, filepath.Join(lib2, "Pantera", "1990 - Cowboys from Hell", "album.nfo"),
+		`<album><title>Cowboys from Hell</title><review>Notas.</review></album>`)
+	dirs := findArtistDirs([]root{{1, lib1}, {2, lib2}}, "Pantera")
+	if len(dirs) != 2 {
+		t.Fatalf("esperaba la carpeta en las dos bibliotecas: %v", dirs)
+	}
+	var cands []albumCandidate
+	for _, d := range dirs {
+		cands = append(cands, collectAlbumNFOs(d, 3)...)
+	}
+	if c := matchAlbum(cands, "Cowboys from Hell", "", hasDescription); c == nil || !strings.HasPrefix(c.Path, lib2) {
+		t.Errorf("el disco debería salir de la segunda biblioteca: %+v", c)
+	}
+}
+
+// Auditoría 2.3: dos ediciones con el mismo título y solo una con texto.
+func TestPreferUsefulEdition(t *testing.T) {
+	lib := t.TempDir()
+	write(t, filepath.Join(lib, "Metallica", "1986 - Master of Puppets", "album.nfo"),
+		`<album><title>Master of Puppets</title></album>`)
+	write(t, filepath.Join(lib, "Metallica", "2017 - Master of Puppets (Remaster)", "album.nfo"),
+		`<album><title>Master of Puppets</title><review>Con texto.</review></album>`)
+	cands := collectAlbumNFOs(filepath.Join(lib, "Metallica"), 3)
+	c := matchAlbum(cands, "Master of Puppets", "", hasDescription)
+	if c == nil || albumDescription(c.NFO) != "Con texto." {
+		t.Errorf("debe ganar la edición con texto: %+v", c)
+	}
+	if c := matchAlbum(cands[:1], "Master of Puppets", "", hasDescription); c != nil && albumDescription(c.NFO) == "" {
+		t.Errorf("sin texto no debe devolver nada útil: %+v", c)
+	}
+}
+
+// Auditoría 2.4: "Load" no puede casar con la carpeta "1997 - Reload".
+func TestFolderMatchIsExact(t *testing.T) {
+	lib := t.TempDir()
+	for _, d := range []string{"1997 - Reload", "1996 - Load", "1984", "Ride the Lightning (1984)", "[1991] Metallica"} {
+		write(t, filepath.Join(lib, "Metallica", d, "album.nfo"), `<album><review>`+d+`</review></album>`)
+	}
+	cands := collectAlbumNFOs(filepath.Join(lib, "Metallica"), 3)
+	for name, wantDir := range map[string]string{
+		"Load": "1996 - Load", "Reload": "1997 - Reload", "1984": "1984",
+		"Ride the Lightning": "Ride the Lightning (1984)", "Metallica": "[1991] Metallica",
+	} {
+		c := matchAlbum(cands, name, "", nil)
+		if c == nil || filepath.Base(c.Dir) != wantDir {
+			t.Errorf("%q: got %+v, want %q", name, c, wantDir)
+		}
+	}
+	if c := matchAlbum(cands, "Lightning", "", nil); c != nil {
+		t.Errorf("una parte del nombre no debe casar: %s", c.Path)
+	}
+}
+
+// Auditoría 2.1: el MBID que conoce Navidrome descarta nfo de homónimos.
+func TestArtistMBIDValidation(t *testing.T) {
+	lib1, lib2 := t.TempDir(), t.TempDir()
+	write(t, filepath.Join(lib1, "Bloodlines", "artist.nfo"),
+		`<artist><musicbrainzartistid>11111111-1111-1111-1111-111111111111</musicbrainzartistid><biography>Otro grupo.</biography></artist>`)
+	write(t, filepath.Join(lib2, "Bloodlines", "artist.nfo"),
+		`<artist><musicbrainzartistid>22222222-2222-2222-2222-222222222222</musicbrainzartistid><biography>El bueno.</biography></artist>`)
+	dirs := []string{filepath.Join(lib1, "Bloodlines"), filepath.Join(lib2, "Bloodlines")}
+
+	if a, _ := pickArtistNFO(dirs, "22222222-2222-2222-2222-222222222222"); a == nil || a.Biography != "El bueno." {
+		t.Errorf("debe saltarse el homónimo: %+v", a)
+	}
+	if a, _ := pickArtistNFO(dirs[:1], "22222222-2222-2222-2222-222222222222"); a != nil {
+		t.Errorf("solo hay un homónimo: no debe devolver nada, dio %+v", a)
+	}
+	if a, _ := pickArtistNFO(dirs, ""); a == nil || a.Biography != "Otro grupo." {
+		t.Errorf("sin MBID en Navidrome vale el primero: %+v", a)
+	}
+	write(t, filepath.Join(lib1, "Sin", "artist.nfo"), `<artist><biography>Sin MBID.</biography></artist>`)
+	if a, _ := pickArtistNFO([]string{filepath.Join(lib1, "Sin")}, "22222222-2222-2222-2222-222222222222"); a == nil {
+		t.Error("un nfo sin MBID debe aceptarse")
+	}
+}
+
+// Títulos que empiezan por números que parecen años (1000hp de Godsmack).
+func TestNumericTitles(t *testing.T) {
+	for _, c := range []struct {
+		folder, album string
+		want          bool
+	}{
+		{"2014 - 1000hp", "1000hp", true},
+		{"1000hp", "1000hp", true},
+		{"1000hp (2014)", "1000hp", true},
+		{"2014 - 1000hp", "HP", false},
+		{"1000hp", "HP", false},
+		{"1984", "1984", true},
+		{"1984 - 1984", "1984", true},
+		{"2112", "2112", true},
+		{"[1991] Metallica", "Metallica", true},
+		{"2012- Una Democracia Manchada De Sangre", "Una Democracia Manchada De Sangre", true},
+		{"1997.Reload", "Reload", true},
+		{"10000 Days", "0 Days", false},
+	} {
+		if got := folderMatches(c.folder, nameKey(c.album)); got != c.want {
+			t.Errorf("carpeta %q, disco %q: %v, esperaba %v", c.folder, c.album, got, c.want)
+		}
+	}
+}
+
+func TestOversizedNFO(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "big.nfo"), "<artist><biography>"+strings.Repeat("x", maxNFOSize)+"</biography></artist>")
+	if _, err := readArtistNFO(filepath.Join(dir, "big.nfo")); err == nil {
+		t.Error("un nfo de más de 1 MB debe rechazarse")
+	}
+}
+
+func TestDuplicateImages(t *testing.T) {
+	th := []thumb{{URL: "https://x.org/a.jpg"}, {Aspect: "thumb", URL: " https://x.org/a.jpg "}, {URL: "https://x.org/b.jpg"}}
+	if u := imageURLs(th, "", "thumb"); len(u) != 2 {
+		t.Errorf("imágenes repetidas: %v", u)
 	}
 }
 

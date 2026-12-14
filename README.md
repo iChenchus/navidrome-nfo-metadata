@@ -40,7 +40,7 @@ Se aceptan ficheros en UTF-8 (con o sin BOM), Windows-1252 y Latin-1.
 
 ## Cómo encuentra las carpetas
 
-**Artista.** Busca `<biblioteca>[/subruta]/<Artista>/artist.nfo`. Primero prueba el nombre exacto, después sin distinguir mayúsculas y por último ignorando tildes y signos (así `AC/DC` encuentra la carpeta `AC_DC` y `Mago de Oz` encuentra `Mägo de Oz`). Este último intento solo vale si una única carpeta encaja.
+**Artista.** Busca `<biblioteca>[/subruta]/<Artista>/artist.nfo`. Primero prueba el nombre exacto, después sin distinguir mayúsculas y por último ignorando tildes y signos (así `AC/DC` encuentra la carpeta `AC_DC` y `Mago de Oz` encuentra `Mägo de Oz`). Este último intento solo vale si una única carpeta encaja. Si hay varias bibliotecas, mira en todas y se queda con el primer nfo válido. Si Navidrome conoce el MBID del artista y el nfo trae otro distinto, ese nfo se considera de un homónimo y se ignora.
 
 **Disco.** Recorre la carpeta del artista hasta la profundidad configurada (3 por defecto) y lee todos los `album.nfo`. Da igual cómo esté organizado:
 
@@ -55,7 +55,9 @@ Pantera/
 El emparejado se hace por este orden:
 1. MBID del disco, si Navidrome lo tiene y el nfo también.
 2. `<title>` del nfo contra el nombre del disco, ignorando mayúsculas, tildes y signos.
-3. Para los nfo sin `<title>`, el nombre de la carpeta tiene que contener el nombre del disco, y solo si hay una carpeta así.
+3. Para los nfo sin `<title>`, el nombre de la carpeta, quitando el año delante o detrás (`1997 - Reload`, `Reload (1997)`), tiene que ser exactamente el del disco, y solo si hay una carpeta así.
+
+Solo cuentan los nfo que traen lo que se ha pedido. Si hay dos ediciones del mismo disco y solo una tiene `<review>`, las notas salen de esa.
 
 Los discos se buscan en la carpeta de su **artista del álbum**. Los recopilatorios de varios artistas que no cuelguen de una carpeta con ese nombre no se encuentran.
 

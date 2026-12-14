@@ -1,7 +1,7 @@
 {
   "name": "NFO Metadata (artist.nfo + album.nfo)",
   "author": "Xergi (iChenchus)",
-  "version": "1.1.0",
+  "version": "1.1.2",
   "description": "Biografías, ficha del grupo (formación, integrantes) y notas de los discos sacadas de los artist.nfo y album.nfo de estilo Kodi que haya en la biblioteca",
   "website": "https://github.com/iChenchus/navidrome-nfo-metadata",
   "permissions": {

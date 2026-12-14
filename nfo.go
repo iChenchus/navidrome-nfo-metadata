@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -83,8 +84,23 @@ func unmarshalLax(data []byte, v any) error {
 	return d.Decode(v)
 }
 
+// maxNFOSize limita lo que se lee de un nfo. Uno normal ocupa unos pocos
+// KB; algo de varios MB es un error o un fichero que no es un nfo.
+const maxNFOSize = 1 << 20
+
+func readNFOFile(path string) ([]byte, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.Size() > maxNFOSize {
+		return nil, fmt.Errorf("%s: ocupa %d bytes, más del máximo de %d", path, fi.Size(), maxNFOSize)
+	}
+	return os.ReadFile(path)
+}
+
 func readArtistNFO(path string) (*artistNFO, error) {
-	data, err := os.ReadFile(path)
+	data, err := readNFOFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +112,7 @@ func readArtistNFO(path string) (*artistNFO, error) {
 }
 
 func readAlbumNFO(path string) (*albumNFO, error) {
-	data, err := os.ReadFile(path)
+	data, err := readNFOFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -215,18 +231,20 @@ func joinNonEmpty(items []string, sep string) string {
 }
 
 // imageURLs devuelve las URL http(s) de los <thumb> cuyo aspect esté entre
-// los aceptados ("" cuenta como foto principal).
+// los aceptados ("" cuenta como foto principal), sin repetidas.
 func imageURLs(thumbs []thumb, aspects ...string) []string {
 	var out []string
+	seen := map[string]bool{}
 	for _, t := range thumbs {
 		u := strings.TrimSpace(t.URL)
-		if !isHTTPURL(u) {
+		if !isHTTPURL(u) || seen[u] {
 			continue
 		}
 		asp := strings.ToLower(strings.TrimSpace(t.Aspect))
 		for _, want := range aspects {
 			if asp == want {
 				out = append(out, u)
+				seen[u] = true
 				break
 			}
 		}
@@ -234,13 +252,9 @@ func imageURLs(thumbs []thumb, aspects ...string) []string {
 	return out
 }
 
-func isHTTPURL(u string) bool {
-	l := strings.ToLower(u)
-	if !strings.HasPrefix(l, "http://") && !strings.HasPrefix(l, "https://") {
-		return false
-	}
-	rest := u[strings.Index(u, "://")+3:]
-	return rest != "" && !strings.HasPrefix(rest, "/")
+func isHTTPURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
 }
 
 var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
